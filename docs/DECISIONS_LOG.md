@@ -1,0 +1,120 @@
+# Decisions log: Spoiler Alert
+
+Every meaningful choice: the decision, the alternatives, and why. Newest decisions are at the bottom.
+The **Bugs & surprises** section at the end feeds the "real bugs" part of the interview guide.
+
+---
+
+## Scope & setup (2026-11-29, plan approval)
+
+### D1: Name, layout, and what was reused
+- **Decision:** the game is called **Spoiler Alert** (renamed from the working title "Plotguessr" at plan approval). It's a monorepo `spoiler-alert/` with `backend/` (FastAPI, uv, Python 3.12), `frontend/` (Next.js, from M3) and `docs/`. From `charades-bot/` I **copied** the Groq provider (throttle, 429/reset-header parsing, the `QuotaExhausted` error, the scripted test provider), ported it from sync to async, and reused the uv + pytest + GitHub Actions layout. `charades-bot/` itself was not modified.
+- **Not reused:** charades-bot's Wikidata SPARQL catalog builder. A pre-built movie list is exactly what this brief forbids (see D5).
+
+### D2: Free tiers, verified on 2026-11-29
+| Service | What we rely on | Verified how |
+|---|---|---|
+| **Groq** | 1,000 requests/day and 8,000 tokens/minute **per model** for `gpt-oss-120b`, `gpt-oss-20b` and `qwen3.8-27b`. There is a daily token cap too, but the headers don't expose it (a third-party guide says 200K/day for 120b). No card on file, so it can't auto-bill. | Read the `x-ratelimit-limit-*` headers on a live call to each model |
+| **TMDB** | Free API key. **Non-commercial use only.** Requires the logo plus the notice "This product uses the TMDB API but is not endorsed or certified by TMDB". The old 40 requests/10 s limit was officially removed, but we still back off on 429. | TMDB API terms and FAQ |
+| **Wikipedia / Wikidata** | Free, no key. Requests need a descriptive User-Agent. Text is **CC BY-SA 4.0**: we credit and link the article and show only short excerpts. | MediaWiki API etiquette |
+| **Render (free web service)** | Spins down after 15 minutes without traffic and takes about 1 minute to wake. 750 free hours/month. Ephemeral disk. | render.com/docs/free |
+| **Neon (free)** | 100 CU-hours/month per project, 1 GB storage per project, scales to zero after 5 minutes. No overage billing on Free: writes fail instead. | neon.com/docs/introduction/free-tier |
+| **Vercel Hobby** | Free, for personal and non-commercial use only. | Vercel docs |
+- **Consequence:** Spoiler Alert is a **non-commercial** portfolio project. Making it commercial would need a TMDB commercial agreement first.
+
+### D3: LLM: `openai/gpt-oss-120b` writes clues, `gpt-oss-20b` is the fallback, Qwen is the eval guesser
+- **Decision:** clue writing uses `gpt-oss-120b`. If its free quota runs out, we fall back to `gpt-oss-20b`, which has its own separate quota and is also free. The offline eval's "guesser" uses `qwen/qwen3.8-27b`, a different model family, so the model that wrote the clues isn't grading itself.
+- **Verified:** a live probe sent strict `response_format: json_schema` to all three models, and all three returned schema-shaped JSON. A community report said `gpt-oss-120b` ignores `json_schema`; that didn't reproduce on 2026-11-29.
+- **Alternatives:** Gemini's free tier (it's a second provider, and its free tier allows training on prompts), a local model (can't run on Render's free tier).
+- **Never:** a paid model. No paid model or key exists anywhere in the codebase.
+
+### D4: Structured output *and* Pydantic *and* a deterministic validator
+- **Decision:** three layers. (1) Groq strict JSON schema, so the reply is valid JSON in the right shape. (2) Pydantic parses it into `ClueSet`. (3) `app/validator.py` checks the *content* with plain string logic.
+- **Why:** structured output guarantees the shape but not the truth. Only the deterministic layer can confirm "this quote really is in the plot" or "no title word leaked", and no LLM can argue with it.
+- **Schema kept minimal** (no `minItems`/`maxItems`), because strict mode supports only a subset of JSON Schema. The clue count is checked in the validator instead, where the error message can go back to the model.
+
+### D5: No stored catalog; live fetching with short in-memory TTL caches
+- **Decision:** movies, plots and metadata are fetched live for every round. `app/cache.py` is an in-process LRU cache with a 10-minute TTL, used only for speed (autocomplete, discover pages). Plot text is never written to the database. The database stores only game data: rounds, clues, events and players.
+- **Trade-off:** the first round after a cold start is slower (TMDB → Wikidata → Wikipedia → LLM). Prefetching in M2 hides that for every round after the first.
+
+### D6: One TMDB request for movie details
+- **Decision:** `GET /movie/{id}?append_to_response=credits,external_ids` returns details, cast and Wikidata id in **one** request instead of three.
+
+### D7: Plot source route
+- **Decision:** TMDB `external_ids.wikidata_id` → Wikidata `wbgetentities` (enwiki sitelink) → one TextExtracts request for the whole article as plain text → `extract_plot_section` takes the `== Plot ==` section (or Synopsis, Plot summary, and so on). The fallback is MediaWiki search for "<title> <year> film", accepted **only** if the hit's title starts with the movie title. That stops us grabbing the novel or the remake.
+- **Plots over 900 words** are trimmed at sentence boundaries, to save LLM tokens while keeping sentences quotable. Plots under 150 words make us skip the movie.
+
+### D8: What counts as "well-known"
+- **Decision:** `vote_count ≥ 3000` for English and `≥ 250` for Hindi (both configurable in `app/config.py`), sorted by popularity, top 100. Each attempt picks a random page from 1–5, then a random movie on it that the player hasn't seen. With several decades or "Both" languages, each round picks the decade and language uniformly at random, so the much bigger English pool doesn't crowd out Hindi films.
+- **Why the Hindi bar is so much lower:** TMDB vote counts for Bollywood are an order of magnitude smaller. Even Kuch Kuch Hota Hai is in the hundreds, not thousands.
+
+### D9: Token budget, and the real capacity limit
+- **Measured:** one clue call is about 1,750 prompt tokens plus about 1,700 completion tokens. `gpt-oss` is a reasoning model, and most of the completion is reasoning even at `reasoning_effort: "low"`. A round that needs the repair retry costs about 6.7K tokens.
+- **Decision:** `reasoning_effort: "low"`, `max_completion_tokens: 2500`, plots trimmed to 900 words, and a client-side throttle that settles each estimate with the real `usage.total_tokens`.
+- **Consequence (important for scaling):** 8K tokens/minute per model ≈ **1–2 new rounds per minute per model**. With two free models, that's about 2–4 rounds/minute for the whole app. This is the first thing that breaks with more players (see the scaling notes in the interview guide). The M2 plan is to route each generation to whichever free model has capacity *right now* instead of waiting, and to make prefetching wait its turn.
+
+### D10: Clue name rules *(your change at plan approval)*
+- **Decision:**
+  - **Character names** are allowed in any clue. The prompt asks the model to save them for clues 7–10.
+  - **Actor names** (from TMDB credits, top 10 billed) are allowed **only in clue 10**. We catch the full name, and the surname alone if it's at least 4 letters, isn't a stopword, and is **not** also part of a character name. Example: an actor surnamed Khan playing "Kabir Khan" may have "Khan" mentioned, because character names are allowed.
+  - **Title words** are never allowed in any clue. "Distinctive" means not a stopword (English plus common Hindi function words like *ka/ki/hai*), at least 3 letters, and not a bare number, compared after a tiny plural stemmer. The Latin-script `original_title` is checked too; Devanagari is ignored because it can't appear in an English clue. If a character's name contains a title word, the title rule wins.
+- **Removed:** the "no proper nouns in clues 1–6" capitalised-word heuristic.
+- **Known gap:** single-word titles made only of common or short words ("Up", "Her", "It") have no distinctive words, so the title check can't catch them, and we rely on the prompt. Accepted.
+
+### D11: Evidence grounding rules
+- **Decision:** each clue's `evidence` must appear in the plot after normalising case, accents, curly quotes, punctuation and whitespace. It must be at least 4 words long.
+- **Elided quotes are allowed** (a change made after the first live runs; see B2). `"A did X ... then Y"` passes only if every fragment is at least 3 words, the fragments appear in order, and each is within 60 words of the previous one. It's still an exact quote, so this keeps the strict spirit while saving a retry.
+- **Repair hint:** when a quote fails, the error message includes the closest real plot sentence (word-level in-order match ≥ 50%), so the retry can copy real text.
+- **Known limit:** one quote proves *part* of a clue. For example, the clue "they break in, get caught and are expelled" was backed only by "they break into his office". The eval can measure how often clues go beyond their evidence; the validator can't.
+
+### D12: Scoring
+- **Decision:** start at 10. Wrong −1, skip −0.5, timeout −0.5 (same as a skip), floored at 0. A correct guess scores the points remaining. **A round that ends without a correct guess scores 0**, even if points were "remaining". The brief's "correct = points remaining" implies that failing earns nothing.
+- Pure functions in `app/scoring.py`. The share line (`🎬 Spoiler Alert — got it on clue 3 ⏭️❌✅ · 8.5 pts`) is built there too, with ⏰ for timeouts.
+
+### D13: No copying the plot into clues
+- **Decision:** a clue may not share 6 or more consecutive (normalised) words with the plot. This turns "never reproduce plot text verbatim" into a check that runs on every clue.
+
+### D14: Per-clue timer *(your change at plan approval; built in M2)*
+- **Design:** the server stores `clue_shown_at` for the current clue. Deadline = `clue_shown_at + clue_seconds` (default 30, configurable) + 2 s grace. There are no background jobs. Timeouts are applied **lazily**: whenever any request touches the round, the server first works out how many deadlines have passed and records that many `timeout` events (−0.5 each, as auto-skips), ending the round after clue 10. A guess that arrives after the deadline is rejected and reported as a timeout. The client countdown ring is display-only and never pauses.
+- **Why lazy:** it's correct even if the player closes the tab, needs no scheduler on a free host that sleeps, and is easy to test with an injected clock.
+
+### D15: Logging and secrets
+- **Decision:** JSON-lines logs (`app/logging_setup.py`) with stable event names: `llm_call` (tokens, quota remaining), `clues_failed_validation` (codes), `movie_skipped` (reason), `upstream_failed`.
+- **Secrets:** the keys live only in `backend/.env` (gitignored, mode 600) and are loaded as Pydantic `SecretStr`. The TMDB key travels as a query parameter, so the `httpx` logger is set to WARNING (it logs full URLs at INFO), and our `UpstreamError` messages never include URLs. A test checks that the key doesn't appear in error text.
+
+### D16: Retry policy for external services
+- **Decision:** TMDB, Wikipedia and Wikidata calls retry 3 times, with backoff of 0.5, 1 and 2 s, on network errors, 429, 5xx **and 200 responses whose body isn't JSON**. Other 4xx errors fail at once. The LLM gets up to 4 attempts, honouring `retry-after`. If Groq asks for a wait over 20 s, we treat it as quota exhausted and move to the next free model, or show the "clue writer is resting" screen.
+
+---
+
+## Bugs & surprises
+
+### B1: The model "quoted" text that wasn't in the plot (pronoun → name)
+- **Seen:** 3 Idiots, clue 1 evidence `"Rancho befriends fellow engineering students…"`. The plot says **"He** befriends…". The repair retry made the *same* mistake, because the error only said "not an exact quote".
+- **Fix:** the error message now includes the closest real plot sentence, and the prompt says "do not swap pronouns for names". The next run passed on attempt 2.
+- **Lesson:** errors fed back to an LLM should say *how* to fix the problem, not only *what* is wrong.
+
+### B2: Ellipses inside quotes were the #1 failure
+- **Seen:** in 4 of the first 6 live rounds, attempt 1 failed only on `evidence`, almost always quotes shortened with `...`. I Am Legend had 5 of them in a single reply.
+- **Fix:** allow elided quotes under strict rules (D11), and also tell the model not to use "...". This saves a retry, which matters given the token budget (D9).
+
+### B3: Rounds took 60+ seconds
+- **Seen:** two demo rounds took 62–65 s even though Groq answers in about 3 s.
+- **Cause:** the throttle estimates each call as `prompt_chars/4 + max_tokens`. With `max_tokens=3000`, an attempt plus a repair "needed" more than 8K tokens, so the throttle waited for the 60-second window. A later 64 s round was Groq's *real* per-minute limit, still used up by the previous run.
+- **Fix:** measured real usage, set `max_tokens` from that (D9), and planned model routing for M2.
+
+### B4: Clue 1 gave the movie away
+- **Seen:** The Revenant, clue 1: "A frontiersman is left for dead after a bear mauls him." That's the most famous scene in the film.
+- **Fix:** the prompt now has the model silently identify the 2–3 famous **hooks** first and keep them out of clues 1–6, with a good and a bad clue-1 example. The next run's clue 1 was "Someone watches a community being destroyed from the sidelines." The eval in M2 measures how well this works.
+
+### B5: Flaky TMDB connections
+- **Seen:** a 200 response with an empty body once, and repeated `ConnectError`s. About 1 in 3 new connections to TMDB's CDN over IPv6 failed from the dev machine, while reused connections were fine.
+- **Fix:** retry on non-JSON bodies, 3 retries with longer backoff, and one shared `httpx.AsyncClient` per service so connections get reused.
+
+### B6: The "closest sentence" hint suggested unrelated sentences
+- **Seen (unit test):** character-level `SequenceMatcher` rated "quantum physics lecture" vs "A cat sleeps." above the 0.4 threshold.
+- **Fix:** switched to word level, scoring the share of the quote's words found in order in the sentence, with a threshold of 0.5.
+
+### B7: A rate-limit header that would have caused false "quota exhausted" errors (caught in review)
+- **Seen while porting:** I first used `x-ratelimit-reset-requests` as a wait time. That header is about the *daily* request window, which is often hours, even when only the per-minute token limit was hit. Every short 429 would have looked like "quota exhausted".
+- **Fix:** use `retry-after`, then `x-ratelimit-reset-tokens`, then exponential backoff. A test covers this.
