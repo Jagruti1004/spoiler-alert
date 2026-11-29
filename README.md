@@ -2,7 +2,7 @@
 
 Guess the movie from 10 AI-written clues: "movies explained badly", but always true to the plot.
 
-> Work in progress (M2 of 4). The full README (GIF, architecture, eval numbers) lands in M4.
+> Work in progress (M3 of 4). The full README (GIF, architecture, eval numbers) lands in M4.
 
 ## Run the backend
 
@@ -38,6 +38,22 @@ Other tools:
 uv run spoiler-demo --decades 1990s --language hi --evidence   # one round in the terminal
 uv run spoiler-eval --n 30                                     # offline eval -> docs/EVAL_REPORT.md
 ```
+
+## Run the frontend
+
+Needs Node 22.
+
+```bash
+cd frontend
+cp .env.example .env.local     # NEXT_PUBLIC_API_URL=http://localhost:8000
+npm install
+npm run dev                    # http://localhost:3000 (the backend allows this origin by default)
+npm test                       # Vitest: state machine, scoring display, timer math, storage
+npm run e2e                    # Playwright: full round against a mocked API (rebuilds out/)
+```
+
+If port 3000 is taken, run `npm run dev -- -p 3100` and start the backend with
+`CORS_ORIGINS='["http://localhost:3100"]'`.
 
 ## Credits
 

@@ -135,6 +135,46 @@ The **Bugs & surprises** section at the end feeds the "real bugs" part of the in
   - **Support:** an LLM judge labels each clue/quote pair supported, partial or unsupported. This measures D11's known limit.
 - **Output:** `docs/EVAL_REPORT.md` (committed) and the raw JSON in `backend/eval_runs/`, which is gitignored because it contains Wikipedia quotes.
 
+
+## Frontend (M3, 2026-11-29)
+
+### D27: A static Next.js export
+- **Decision:** `output: "export"`. `next build` writes plain HTML/JS/CSS to `frontend/out/`, which Vercel's CDN serves. All logic lives in the FastAPI backend, and the browser calls it over HTTPS (`NEXT_PUBLIC_API_URL`, baked in at build time).
+- **Why:** there are no Next.js server functions to cold-start or meter on Vercel Hobby, and nothing on the frontend can fail at runtime except the API calls, which are all handled. The trade-off is no server-side rendering per request, which a game behind a "Start" button doesn't need.
+
+### D28: The game is an explicit Zustand state machine
+- **Decision:** `lib/store.ts` holds the phases `setup → loading → playing → revealing → result`, plus `resting` and `error`. It's a vanilla Zustand store built by a factory with the API injected, so Vitest drives every transition with a fake backend and no React. Components only read state and call actions.
+- **Server is the truth:** score, clue number and timer always come from the latest `RoundView`. The client never computes the score it shows after an action, and only *previews* "points if you guess now" with the same rules (`lib/format.ts`).
+- **Double-click guard:** while a request is in flight (`pending`), guess, skip and time-up are ignored. Together with the server's `clue_number` check (D21), a double click can never count twice.
+
+### D29: The client timer is display-only
+- **Decision:** `CountdownRing` counts down to the server's `timer.deadline`, corrected by `offset = server_now − browser_now` measured on every response, so a wrong laptop clock doesn't matter. At 0 it waits the 2 s grace and then calls `GET /rounds/{id}`; the server records the auto-skip. If the server says the deadline hasn't passed yet (the browser clock ran ahead), the client asks again 1.5 s later. The ring never pauses, matching the server.
+- **UI:** an SVG ring that turns red and pulses in the last 5 s. Screen readers hear "5 seconds left" and "Time's up" only, not every second.
+
+### D30: Guessing in two steps (pick, then lock in)
+- **Decision:** the autocomplete follows the WAI-ARIA combobox pattern (arrow keys, Enter, Escape, `aria-activedescendant`). Choosing a suggestion fills the box, and **Guess** (or Enter again) submits it.
+- **Why:** there's only one guess per clue, so a stray tap on the wrong suggestion shouldn't burn it.
+- **Search:** debounced at 250 ms. Each keystroke aborts the previous request (`AbortController`), and results remember which query they answer, so a slow old response can't overwrite a newer one.
+
+### D31: Look and feel: original dark "cinema"
+- **Decision:**
+  - **Colours:** near-black `#060607`, one crimson accent `#ff3b47` (deliberately not any streaming brand's red), and gold for points.
+  - **Type:** Bebas Neue for display and Inter for body text.
+  - **Wordmark:** "SPOILER" crossed out by a redaction bar that slides away on hover.
+  - **Atmosphere:** SVG film grain, a spotlight gradient, a vignette, and a slowly drifting wall of popular posters (fetched live from TMDB via `GET /posters`).
+  - **Motion:** a blur-and-scale reveal for each clue, a shake on wrong guesses, a count-up score, and a spring-in poster on the result screen.
+- **The poster wall is hidden during play.** Its films come from the same pool as the answer, so it could act as a hint. The result screen shows the answer's own poster, blurred, as the background.
+- **Accessibility:** `<MotionConfig reducedMotion="user">` plus a CSS `prefers-reduced-motion` block switches off grain flicker, drift, shake and pulse. Focus rings are gold. The guess box keeps focus as clues advance, and `/` jumps to it. Feedback is announced through `aria-live`.
+
+### D32: What the browser stores
+- **localStorage:** the anonymous device token and the last filters.
+- **sessionStorage:** the "seen" movie ids, sent as `exclude_tmdb_ids` (D19) and capped at 500, plus the session total. The total remembers which round ids it has already counted, so a re-render can't add a round twice.
+- Every storage access is wrapped in try/catch, so the game works in private windows and with blocked storage, just without those conveniences.
+
+### D33: Frontend tests
+- **Vitest (20 tests):** state-machine transitions (start, wrong, skip, correct → result, time-up, time-up on clue 10, late guess → resync, quota → resting, network → error, double-click guard), score display, timer math including clock-offset correction, and the sessionStorage seen list (dedupe, cap, corrupt or blocked storage).
+- **Playwright (1 flow × desktop + mobile):** start → skip → wrong guess → correct guess → result → next movie, against the real static build with every API call mocked through `page.route`. The build points at a fake host (`http://api.test`), so the test can never hit a real backend. It also checks the request bodies: the filters, `clue_number` on a guess, and the seen id sent with the next round.
+
 ---
 
 ## Bugs & surprises
@@ -185,4 +225,23 @@ The **Bugs & surprises** section at the end feeds the "real bugs" part of the in
 ### B11: Clue 10 was often a weak giveaway
 - **Seen:** "The charismatic guide is played by an actor famed for romantic dramas…" (Fanaa). Tomorrow Never Dies' clue 10 didn't mention Bond or the actor.
 - **Fix:** the prompt now says clue 10 must name the lead actor and the most iconic detail. The effect will be measured in the M4 eval re-run.
+
+### B12: A prefetch made a live player wait 72 seconds
+- **Seen (M3, real stack):** "Start" took 72 s. The log showed `gpt-oss-120b` at its daily cap (B9), so only `gpt-oss-20b` was usable. The previous round's **background prefetch** had just used most of 20b's 8K tokens/minute, and the live round plus its repair retry waited about 56 s for the window to reset. Worse, every round first spent a request on 120b just to be told "quota exhausted" again.
+- **Fix:**
+  1. The provider remembers each model's quota reset time and skips that model until then, with no request sent (`blocked_for`).
+  2. Prefetches wait while any live round is generating, and start only when a free model has spare per-minute capacity (`RoundService.capacity`). Live players go first.
+  3. After about 15 s, the loading screen says the free clue writer is busy and they're in a queue, instead of looking frozen.
+- **Still true:** with one usable free model, two *new* players starting within the same minute can still wait up to a minute (measured: 6.4 s for the first, 64 s for the second). That's the free tier's real throughput, not a bug. It's the first item in the scaling notes.
+
+### B13: The poster wall was rendered but invisible
+- **Seen:** the backdrop images had loaded (36/36, opacity 0.5) but nothing showed.
+- **Cause:** the backdrop used `z-index: -10` while `body` had its own background colour, and a body background paints *above* negative-z children of the root stacking context.
+- **Fix:** backdrop at `z-0`, content at `relative z-10`.
+- **Lesson:** "it's there in the DOM" isn't "it's on screen". Check computed styles and stacking, not just the network tab.
+
+### B14: The React 19 lint rules caught two real issues
+- **Seen:** `react-hooks/set-state-in-effect` flagged the autocomplete resetting results and loading state inside an effect. `react-hooks/purity` flagged `Date.now()` during render.
+- **Fix:** results now store the query they answer, so `loading` and the "no matches" state are derived values instead of effect-driven state. The render-time `Date.now()` was removed.
+- **Lesson:** the derived-state version is also simpler and fixes a race where a slow, older search response could briefly replace newer results.
 

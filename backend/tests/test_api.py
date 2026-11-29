@@ -66,6 +66,9 @@ class FakeTmdb:
     async def details(self, tmdb_id):
         return make_meta(tmdb_id=tmdb_id)
 
+    async def popular_posters(self, language):
+        return [f"https://image.tmdb.org/t/p/w342/{language}{i}.jpg" for i in range(3)]
+
     async def search(self, q):
         return [{"tmdb_id": 101, "title": "The Keeper of Storms", "year": 2011, "poster": None}]
 
@@ -290,3 +293,22 @@ async def test_stats(env):
     await env.client.post(f"/rounds/{rid}/guess", json={"tmdb_id": 101, "clue_number": 2}, headers=h())
     s = (await env.client.get("/stats")).json()
     assert s == {"rounds_played": 1, "solve_rate": 1.0, "avg_clue_when_solved": 2.0, "avg_score_when_solved": 9.5}
+
+
+async def test_posters_mix_languages(env):
+    r = (await env.client.get("/posters", params={"language": "both"})).json()
+    assert r["posters"][:2] == ["https://image.tmdb.org/t/p/w342/en0.jpg", "https://image.tmdb.org/t/p/w342/hi0.jpg"]
+
+
+async def test_prefetch_waits_for_capacity(env):
+    free = {"ok": False}
+    env.svc.capacity = lambda: free["ok"]
+    env.svc.prefetch_poll_seconds = 0.01
+    r = await env.client.post("/rounds", json=FILTERS, headers=h())
+    assert r.status_code == 200
+    import asyncio
+    await asyncio.sleep(0.1)
+    assert len(env.preparer.calls) == 1  # live round only; the prefetch is waiting
+    free["ok"] = True
+    await env.svc.drain()
+    assert len(env.preparer.calls) == 2

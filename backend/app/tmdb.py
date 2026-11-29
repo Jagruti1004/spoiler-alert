@@ -125,6 +125,15 @@ class TmdbClient:
             imdb_id=ext.get("imdb_id"),
         )
 
+    async def popular_posters(self, language: str, limit: int = 20) -> list[str]:
+        """Poster URLs of popular well-known films, for the decorative backdrop only.
+        Live + TTL-cached like everything else; never linked to the current answer."""
+        data = await self._get("/discover/movie", {
+            "with_original_language": language, "sort_by": "popularity.desc",
+            "vote_count.gte": self.min_votes(language), "include_adult": "false", "page": 1,
+        })
+        return [u for m in data.get("results", [])[:limit] if (u := poster_url(m.get("poster_path"), "w342"))]
+
     async def search(self, query: str, limit: int = 8) -> list[dict[str, Any]]:
         query = query.strip()
         if len(query) < 2:

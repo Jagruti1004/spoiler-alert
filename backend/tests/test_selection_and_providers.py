@@ -148,3 +148,22 @@ async def test_groq_sends_strict_json_schema_and_bearer_key():
     assert seen["body"]["response_format"]["json_schema"]["strict"] is True
     assert seen["body"]["reasoning_effort"] == "low"
     assert seen["auth"] == "Bearer secret-k"
+
+
+async def test_exhausted_model_is_skipped_without_a_request_until_reset():
+    now = [0.0]
+    calls = []
+
+    def handler(req):
+        calls.append(req)
+        return httpx.Response(429, headers={"retry-after": "600"})
+
+    p = GroqProvider("k", client=mock_client(handler), sleep=_no_sleep, clock=lambda: now[0])
+    with pytest.raises(QuotaExhausted):
+        await p.complete([{"role": "user", "content": "x"}], "m", 0.5)
+    assert not p.has_capacity("m", 10) and p.blocked_for("m") == 600
+    with pytest.raises(QuotaExhausted) as e:
+        await p.complete([{"role": "user", "content": "x"}], "m", 0.5)
+    assert len(calls) == 1 and e.value.retry_after == 600  # no second request
+    now[0] = 601
+    assert p.has_capacity("m", 10)

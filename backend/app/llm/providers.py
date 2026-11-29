@@ -175,6 +175,13 @@ class GroqProvider(Provider):
         self.max_wait = max_wait_seconds
         self._throttles: dict[str, Throttle] = {}  # Groq's limits are per model
         self._rpm, self._tpm, self._clock = rpm, tpm, clock
+        # model -> clock time until which Groq said its quota is exhausted. While blocked we
+        # don't send requests at all (no wasted round trip per round, DECISIONS_LOG B12).
+        self._blocked_until: dict[str, float] = {}
+
+    def blocked_for(self, model: str) -> float:
+        """Seconds until this model's exhausted quota resets (0 = not blocked)."""
+        return max(0.0, self._blocked_until.get(model, 0.0) - self._clock())
 
     def _throttle(self, model: str) -> Throttle:
         if model not in self._throttles:
@@ -182,7 +189,7 @@ class GroqProvider(Provider):
         return self._throttles[model]
 
     def has_capacity(self, model: str, est_tokens: int) -> bool:
-        return self._throttle(model).has_capacity(est_tokens)
+        return self.blocked_for(model) == 0 and self._throttle(model).has_capacity(est_tokens)
 
     async def complete(self, messages, model, temperature, json_schema=None, max_tokens=2000, extra=None):
         body: dict[str, Any] = {
@@ -197,6 +204,8 @@ class GroqProvider(Provider):
                 "type": "json_schema",
                 "json_schema": {"name": "response", "strict": True, "schema": json_schema},
             }
+        if (wait := self.blocked_for(model)) > 0:
+            raise QuotaExhausted(f"Groq quota for {model}: retry in {wait:.0f}s", wait)
         est = sum(len(m["content"]) for m in messages) // 4 + max_tokens
         throttle = self._throttle(model)
         for attempt in range(4):
@@ -213,6 +222,7 @@ class GroqProvider(Provider):
             if r.status_code == 429:
                 wait = retry_delay(r.headers, attempt)
                 if wait > self.max_wait:
+                    self._blocked_until[model] = self._clock() + wait
                     raise QuotaExhausted(f"Groq quota for {model}: retry in {wait:.0f}s", wait)
                 await self.sleep(wait)
                 continue

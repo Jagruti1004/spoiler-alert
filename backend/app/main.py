@@ -51,7 +51,13 @@ def create_app(settings: Settings | None = None, service: RoundService | None = 
             async def preparer(filters, exclude):
                 return await prepare_round(filters, exclude, app.state.tmdb, wiki, provider, settings)
 
-            app.state.service = RoundService(settings, make_sessionmaker(engine), preparer)
+            models = [settings.clue_model, *settings.clue_model_fallbacks]
+            est_tokens = 2000 + settings.clue_max_tokens  # typical prompt + completion budget
+
+            def capacity() -> bool:
+                return any(provider.has_capacity(m, est_tokens) for m in models)
+
+            app.state.service = RoundService(settings, make_sessionmaker(engine), preparer, capacity=capacity)
         else:
             app.state.service = service
             app.state.tmdb = tmdb

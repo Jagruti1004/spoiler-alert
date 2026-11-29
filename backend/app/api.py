@@ -192,6 +192,15 @@ async def search(q: Annotated[str, Query(min_length=1, max_length=100)], tmdb: A
     return {"results": await tmdb.search(q)}
 
 
+@router.get("/posters", dependencies=[rate_limited("search")])
+async def posters(tmdb: Annotated[TmdbClient, Depends(tmdb_client)], language: Literal["hi", "en", "both"] = "both") -> dict[str, Any]:
+    """Popular posters for the setup screen's backdrop (decoration only)."""
+    langs = ["en", "hi"] if language == "both" else [language]
+    lists = [await tmdb.popular_posters(lang) for lang in langs]
+    mixed = [u for group in zip(*lists) for u in group] if len(lists) > 1 else lists[0]
+    return {"posters": mixed}
+
+
 @router.get("/stats")
 async def stats(svc: Service) -> dict[str, Any]:
     return await svc.stats()

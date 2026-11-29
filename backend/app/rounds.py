@@ -36,6 +36,7 @@ from .selection import Filters, NoRoundAvailable, PreparedRound
 log = logging.getLogger(__name__)
 
 Preparer = Callable[[Filters, set[int]], Awaitable[PreparedRound]]
+CapacityCheck = Callable[[], bool]
 Clock = Callable[[], datetime]
 
 HISTORY_LIMIT = 1000
@@ -55,7 +56,13 @@ class RoundService:
     sessions: async_sessionmaker[AsyncSession]
     preparer: Preparer
     clock: Clock = utcnow
+    # "Could a clue call start right now on some free model?" Prefetches wait for this, so
+    # they never take the per-minute budget a live player is about to need (B12).
+    capacity: CapacityCheck = lambda: True
+    prefetch_poll_seconds: float = 2.0
+    prefetch_max_wait_seconds: float = 120.0
     resting_until: datetime | None = None
+    _live: int = 0  # live generations in progress
     _inflight: dict[tuple[uuid.UUID, str], asyncio.Task] = field(default_factory=dict)
     _prefetch_slots: asyncio.Semaphore = field(default_factory=lambda: asyncio.Semaphore(1))
 
@@ -152,11 +159,14 @@ class RoundService:
         source = "prepared"
         if r is None:
             source = "live"
+            self._live += 1
             try:
                 prepared = await self._generate(filters, exclude, "live")
             except NoRoundAvailable as e:
                 raise ApiError(503, "no_movie_found", "Couldn't find a playable movie for these filters. Try different ones.",
                                skipped=len(e.skipped)) from None
+            finally:
+                self._live -= 1
             async with self.sessions() as s, s.begin():
                 r = self._row(player_id, filters, prepared, "prepared")
                 game.start(r, self.clock())
@@ -187,6 +197,12 @@ class RoundService:
                     ))).scalar_one()
                 if exists:
                     return
+                # Live players first: wait until no live round is generating and a free
+                # model has spare per-minute capacity.
+                waited = 0.0
+                while (self._live > 0 or not self.capacity()) and waited < self.prefetch_max_wait_seconds:
+                    await asyncio.sleep(self.prefetch_poll_seconds)
+                    waited += self.prefetch_poll_seconds
                 prepared = await self._generate(filters, exclude, "prefetch")
                 async with self.sessions() as s, s.begin():
                     s.add(self._row(player_id, filters, prepared, "prepared"))
