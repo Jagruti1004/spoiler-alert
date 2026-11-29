@@ -58,3 +58,15 @@ async def test_all_models_exhausted_reports_shortest_wait(settings):
     with pytest.raises(QuotaExhausted) as e:
         await generate_clues(p, settings, make_meta(), PLOT)
     assert e.value.retry_after == 300
+
+
+async def test_routes_to_free_model_with_spare_capacity(settings):
+    p = ScriptedProvider([clue_json()], busy_models={"model-a"})
+    g = await generate_clues(p, settings, make_meta(), PLOT)
+    assert g.model == "model-b"
+
+
+async def test_repair_retry_stays_on_the_model_that_answered(settings):
+    p = ScriptedProvider([clue_json(BAD), clue_json()], busy_models={"model-a"})
+    await generate_clues(p, settings, make_meta(), PLOT)
+    assert [c["model"] for c in p.calls] == ["model-b", "model-b"]

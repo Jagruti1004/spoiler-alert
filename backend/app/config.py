@@ -54,6 +54,22 @@ class Settings(BaseSettings):
     # --- gameplay
     clue_seconds: int = 30
     clue_grace_seconds: float = 2.0
+    max_client_excludes: int = 500  # cap on sessionStorage "seen" ids accepted per request
+
+    # --- database / api
+    database_url: str = "postgresql+asyncpg://localhost/spoiler_alert"
+    cors_origins: list[str] = ["http://localhost:3000"]
+    # Behind Render's proxy the client IP is the first X-Forwarded-For hop. Only trust that
+    # header when we know a proxy sets it (otherwise anyone could spoof their IP).
+    trust_forwarded_for: bool = False
+    prefetch_enabled: bool = True
+    prepared_round_max_age_hours: int = 12
+
+    # --- rate limits: (requests, per seconds)
+    rl_create_round: tuple[int, int] = (12, 60)
+    rl_play: tuple[int, int] = (120, 60)
+    rl_search: tuple[int, int] = (90, 60)
+    rl_ip_multiplier: int = 3  # an IP (e.g. a shared office NAT) gets 3x a single player's budget
 
     # --- http
     http_timeout: float = 10.0

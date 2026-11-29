@@ -2,17 +2,41 @@
 
 Guess the movie from 10 AI-written clues: "movies explained badly", but always true to the plot.
 
-> Work in progress (M1 of 4). The full README (GIF, architecture, eval numbers) lands in M4.
+> Work in progress (M2 of 4). The full README (GIF, architecture, eval numbers) lands in M4.
 
-## Run the backend (M1)
+## Run the backend
+
+Needs [uv](https://docs.astral.sh/uv/) and a local Postgres 16.
 
 ```bash
 cd backend
-cp .env.example .env          # add GROQ_API_KEY and TMDB_API_KEY
+cp .env.example .env          # add GROQ_API_KEY, TMDB_API_KEY, DATABASE_URL
+createdb spoiler_alert && createdb spoiler_alert_test
 uv sync
-uv run pytest -q              # offline tests, no keys needed
-uv run spoiler-demo --decades 2000s 2010s --language both --evidence
-uv run spoiler-demo --tmdb-id 20453 --evidence        # a specific movie
+uv run alembic upgrade head   # create the game tables
+uv run pytest -q              # offline tests (API tests use spoiler_alert_test)
+uv run uvicorn app.main:app --reload --port 8000
+```
+
+Try it:
+
+```bash
+T=my-device-token-1234567890
+curl -s -X POST localhost:8000/rounds -H "x-player-token: $T" -H 'content-type: application/json' \
+     -d '{"decades":["2000s","2010s"],"language":"both","exclude_tmdb_ids":[]}'
+curl -s -X POST localhost:8000/rounds/<id>/skip  -H "x-player-token: $T" -H 'content-type: application/json' -d '{"clue_number":1}'
+curl -s -X POST localhost:8000/rounds/<id>/guess -H "x-player-token: $T" -H 'content-type: application/json' -d '{"tmdb_id":20453,"clue_number":2}'
+curl -s "localhost:8000/search?q=idiots" -H "x-player-token: $T"
+curl -s localhost:8000/rounds/<id>/result -H "x-player-token: $T"   # after the round ends
+```
+
+Interactive API docs: http://localhost:8000/docs
+
+Other tools:
+
+```bash
+uv run spoiler-demo --decades 1990s --language hi --evidence   # one round in the terminal
+uv run spoiler-eval --n 30                                     # offline eval -> docs/EVAL_REPORT.md
 ```
 
 ## Credits

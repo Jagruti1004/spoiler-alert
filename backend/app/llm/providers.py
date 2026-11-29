@@ -56,6 +56,11 @@ class Provider(ABC):
         extra: dict[str, Any] | None = None,
     ) -> str: ...
 
+    def has_capacity(self, model: str, est_tokens: int) -> bool:
+        """Could a call of ~est_tokens start right now without waiting? Used to route a
+        round to whichever free model has spare per-minute capacity (DECISIONS_LOG D18)."""
+        return True
+
 
 # ---------------------------------------------------------------- throttle
 
@@ -98,6 +103,13 @@ class Throttle:
                     self.events.append(event)
                     return event
                 await self.sleep(max(0.05, self.WINDOW - (now - self.events[0][0])))
+
+    def has_capacity(self, est_tokens: int) -> bool:
+        est_tokens = min(est_tokens, self.tpm)
+        now = self.clock()
+        self._prune(now)
+        used = sum(e[1] for e in self.events)
+        return len(self.events) < self.rpm and used + est_tokens <= self.tpm
 
     @staticmethod
     def settle(event: list[float], actual_tokens: int) -> None:
@@ -169,6 +181,9 @@ class GroqProvider(Provider):
             self._throttles[model] = Throttle(self._rpm, self._tpm, self._clock, self.sleep)
         return self._throttles[model]
 
+    def has_capacity(self, model: str, est_tokens: int) -> bool:
+        return self._throttle(model).has_capacity(est_tokens)
+
     async def complete(self, messages, model, temperature, json_schema=None, max_tokens=2000, extra=None):
         body: dict[str, Any] = {
             "model": model,
@@ -231,9 +246,13 @@ class ScriptedProvider(Provider):
 
     name = "scripted"
 
-    def __init__(self, script: list[Any]):
+    def __init__(self, script: list[Any], busy_models: set[str] | None = None):
         self.script = list(script)
         self.calls: list[dict[str, Any]] = []
+        self.busy_models = busy_models or set()
+
+    def has_capacity(self, model: str, est_tokens: int) -> bool:
+        return model not in self.busy_models
 
     async def complete(self, messages, model, temperature, json_schema=None, max_tokens=2000, extra=None):
         self.calls.append({"messages": messages, "model": model, "schema": json_schema})

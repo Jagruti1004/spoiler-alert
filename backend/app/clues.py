@@ -48,7 +48,7 @@ First, silently identify the movie's 2-3 most famous HOOKS (the thing everyone r
 - Clues 1-3: abstract, horoscope-vague. A relationship, a feeling or a universal situation that could describe dozens of movies. No setting, no profession, no hook. Good: "Someone makes a promise and takes it far too seriously." Bad: "A trapper is mauled by a bear."
 - Clues 4-6: setting and mid-story events, described without names and without hooks.
 - Clues 7-9: hooks, memorable scenes, relationships and twists. Character names are allowed.
-- Clue {N_CLUES}: the giveaway. It may name the lead actor.
+- Clue {N_CLUES}: the giveaway. Name the lead actor AND the most iconic detail, so anyone who has seen the movie gets it.
 
 HARD RULES (your output is checked automatically):
 1. Exactly {N_CLUES} clues, in difficulty order.
@@ -117,10 +117,18 @@ class CluesRejected(RuntimeError):
         self.model = model
 
 
+def route_models(provider: Provider, models: list[str], est_tokens: int) -> list[str]:
+    """Free models with spare per-minute capacity first (in preference order), then the rest.
+    So a busy primary model doesn't make the player wait while the other free model idles."""
+    ready = [m for m in models if provider.has_capacity(m, est_tokens)]
+    return ready + [m for m in models if m not in ready]
+
+
 async def _complete_with_fallback(provider: Provider, settings: Settings, messages: list[dict], models: list[str]) -> tuple[str, str]:
-    """Try each free model in order until one has quota. Returns (reply, model)."""
+    """Try free models (routed by capacity) until one has quota. Returns (reply, model)."""
+    est = sum(len(m["content"]) for m in messages) // 4 + settings.clue_max_tokens
     shortest_wait: float | None = None
-    for model in models:
+    for model in route_models(provider, models, est):
         try:
             reply = await provider.complete(
                 messages, model=model, temperature=settings.clue_temperature,
@@ -145,7 +153,8 @@ async def generate_clues(provider: Provider, settings: Settings, meta: MovieMeta
 
     for attempt in (1, 2):
         reply, model = await _complete_with_fallback(provider, settings, messages, models)
-        # stick with the model that answered for the repair turn
+        # prefer the model that answered for the repair turn (capacity routing may still
+        # switch to the other free model if this one's per-minute budget is now used up)
         models = [model, *[m for m in models if m != model]]
         clue_set, violations = parse(reply)
         if clue_set is not None:
