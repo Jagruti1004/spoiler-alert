@@ -37,6 +37,13 @@ export interface SearchResult {
   poster: string | null;
 }
 
+/** One page (20) of autocomplete results; the dropdown loads the next on scroll. */
+export interface SearchPage {
+  results: SearchResult[];
+  page: number;
+  has_more: boolean;
+}
+
 export interface ResultView {
   round: RoundView;
   answer: { tmdb_id: number; title: string; year: number | null; poster: string | null };

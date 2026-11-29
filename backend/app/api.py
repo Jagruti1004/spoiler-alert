@@ -188,8 +188,13 @@ async def result(round_id: uuid.UUID, svc: Service, token: Token, tmdb: Annotate
 
 
 @router.get("/search", dependencies=[rate_limited("search")])
-async def search(q: Annotated[str, Query(min_length=1, max_length=100)], tmdb: Annotated[TmdbClient, Depends(tmdb_client)]) -> dict[str, Any]:
-    return {"results": await tmdb.search(q)}
+async def search(
+    q: Annotated[str, Query(min_length=1, max_length=100)],
+    tmdb: Annotated[TmdbClient, Depends(tmdb_client)],
+    page: Annotated[int, Query(ge=1, le=10)] = 1,
+) -> dict[str, Any]:
+    """Guess autocomplete: {results, page, has_more}; the dropdown loads the next page on scroll."""
+    return await tmdb.search(q, page)
 
 
 @router.get("/posters", dependencies=[rate_limited("search")])

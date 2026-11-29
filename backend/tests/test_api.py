@@ -69,8 +69,9 @@ class FakeTmdb:
     async def popular_posters(self, language):
         return [f"https://image.tmdb.org/t/p/w342/{language}{i}.jpg" for i in range(3)]
 
-    async def search(self, q):
-        return [{"tmdb_id": 101, "title": "The Keeper of Storms", "year": 2011, "poster": None}]
+    async def search(self, q, page=1):
+        hit = {"tmdb_id": 100 + page, "title": "The Keeper of Storms", "year": 2011, "poster": None}
+        return {"results": [hit], "page": page, "has_more": page < 2}
 
 
 @pytest.fixture
@@ -284,7 +285,10 @@ async def test_rate_limit_per_player(env):
 
 async def test_search_is_proxied(env):
     r = await env.client.get("/search", params={"q": "keeper"}, headers=h())
-    assert r.json()["results"][0]["tmdb_id"] == 101
+    assert r.json() == {"results": [{"tmdb_id": 101, "title": "The Keeper of Storms", "year": 2011, "poster": None}], "page": 1, "has_more": True}
+    r = await env.client.get("/search", params={"q": "keeper", "page": 2}, headers=h())
+    assert r.json()["page"] == 2 and r.json()["has_more"] is False
+    assert (await env.client.get("/search", params={"q": "keeper", "page": 11}, headers=h())).status_code == 422
 
 
 async def test_stats(env):

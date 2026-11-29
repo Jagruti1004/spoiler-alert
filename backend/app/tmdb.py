@@ -9,6 +9,7 @@ own errors never include the URL.
 from __future__ import annotations
 
 import random
+import re
 from dataclasses import dataclass, field
 from typing import Any
 
@@ -17,10 +18,12 @@ import httpx
 from .cache import TTLCache
 from .config import DECADES, Settings
 from .http import get_json
+from .text import normalize
 
 API = "https://api.themoviedb.org/3"
 IMAGE_BASE = "https://image.tmdb.org/t/p/"
 RESULTS_PER_PAGE = 20
+MAX_SEARCH_PAGES = 10  # 200 results is far past where any answer would be
 
 
 def poster_url(path: str | None, size: str = "w500") -> str | None:
@@ -52,6 +55,29 @@ class MovieMeta:
 
 def _year(date: str | None) -> int | None:
     return int(date[:4]) if date and len(date) >= 4 and date[:4].isdigit() else None
+
+
+_TRAILING_YEAR = re.compile(r"^(.*?)\s+((?:19|20)\d{2})$")
+_ARTICLES = ("the ", "a ", "an ")
+
+
+def _search_rank(m: dict[str, Any], queries: list[str]) -> tuple:
+    """Sort key: exact title (what was typed beats the year-stripped title) > title starts
+    with the query > the rest; then movies this game can actually ask about (English/Hindi,
+    1990+); then the most-voted. Python's sort is stable, so TMDB's order breaks ties."""
+    titles = {normalize(m.get("title") or ""), normalize(m.get("original_title") or "")}
+    bare = {t.removeprefix(a) for t in titles for a in _ARTICLES if t.startswith(a)} | titles
+    qs = [normalize(q) for q in queries]
+    exact = [i for i, q in enumerate(qs) if q in titles]
+    if exact:
+        match = exact[0]
+    elif any(t.startswith(q) for t in bare for q in qs):
+        match = len(qs)
+    else:
+        match = len(qs) + 1
+    year = _year(m.get("release_date")) or 0
+    playable = m.get("original_language") in ("en", "hi") and year >= 1990
+    return (match, not playable, -(m.get("vote_count") or 0))
 
 
 class TmdbClient:
@@ -134,19 +160,39 @@ class TmdbClient:
         })
         return [u for m in data.get("results", [])[:limit] if (u := poster_url(m.get("poster_path"), "w342"))]
 
-    async def search(self, query: str, limit: int = 8) -> list[dict[str, Any]]:
+    async def search(self, query: str, page: int = 1) -> dict[str, Any]:
+        """Guess autocomplete, 20 results per page (TMDB's page size), for infinite scroll.
+
+        Page 1 is re-ranked: TMDB's relevance order buries short exact titles (for "pink",
+        Pink (2016) is 9th, behind Pink Flamingos and The Pink Panther), DECISIONS_LOG B15.
+        Later pages keep TMDB's order; the client drops any duplicates. A trailing year
+        ("pink 2016") also searches the bare title filtered to that year (page 1 only)."""
         query = query.strip()
         if len(query) < 2:
-            return []
-        data = await self._get("/search/movie", {"query": query.lower(), "include_adult": "false"})
-        out = []
-        for m in data.get("results", [])[:limit]:
-            out.append(
+            return {"results": [], "page": page, "has_more": False}
+        data = await self._get("/search/movie", {"query": query.lower(), "include_adult": "false", "page": page})
+        results = list(data.get("results", []))
+        has_more = page < min(int(data.get("total_pages") or 1), MAX_SEARCH_PAGES)
+        if page == 1:
+            queries = [query]
+            # The full text is searched too, because some titles end in a year (Wonder Woman 1984).
+            if (m := _TRAILING_YEAR.match(query)) and len(m.group(1).strip()) >= 2:
+                title, year = m.group(1).strip(), m.group(2)
+                more = await self._get("/search/movie", {"query": title.lower(), "year": year, "include_adult": "false"})
+                seen = {r["id"] for r in results}
+                results = [r for r in more.get("results", []) if r["id"] not in seen] + results
+                queries.append(title)
+            results.sort(key=lambda r: _search_rank(r, queries))
+        return {
+            "results": [
                 {
                     "tmdb_id": m["id"],
                     "title": m.get("title") or "",
                     "year": _year(m.get("release_date")),
                     "poster": poster_url(m.get("poster_path"), "w92"),
                 }
-            )
-        return out
+                for m in results
+            ],
+            "page": page,
+            "has_more": has_more,
+        }

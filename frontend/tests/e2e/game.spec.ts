@@ -30,7 +30,16 @@ async function mockApi(page: Page) {
 
     if (url.pathname === "/health") return json({ status: "ok" });
     if (url.pathname === "/posters") return json({ posters: [] });
-    if (url.pathname === "/search") return json({ results: [WRONG, ANSWER] });
+    if (url.pathname === "/search") {
+      if (url.searchParams.get("q") === "pink") {
+        // 20 per page: page 1 has a repeat on page 2 (server re-ranks page 1), 3 pages total
+        const n = Number(url.searchParams.get("page"));
+        const ids = Array.from({ length: 20 }, (_, i) => (n - 1) * 20 + i + 1);
+        if (n === 2) ids[0] = 1;
+        return json({ results: ids.map((id) => ({ tmdb_id: 1000 + id, title: `Pink ${id}`, year: 2000, poster: null })), page: n, has_more: n < 3 });
+      }
+      return json({ results: [WRONG, ANSWER], page: 1, has_more: false });
+    }
     if (url.pathname === "/rounds" && req.method() === "POST") return json(round(1, []));
     if (url.pathname === "/rounds/round-1/skip") return json({ round: round(2, ["skip"], "active", 9.5), correct: null });
     if (url.pathname === "/rounds/round-1/guess") {
@@ -98,4 +107,26 @@ test("start → skip → wrong guess → correct guess → result", async ({ pag
   await expect(page.getByText(CLUES[0])).toBeVisible();
   const second = calls.filter((c) => c.path === "/rounds").at(-1);
   expect((second?.body as { exclude_tmdb_ids: number[] }).exclude_tmdb_ids).toEqual([42]);
+});
+
+test("guess list shows 20 results and loads more on scroll", async ({ page }) => {
+  const calls = await mockApi(page);
+  await page.goto("/");
+  await page.getByRole("button", { name: /start/i }).click();
+  await expect(page.getByText(CLUES[0])).toBeVisible();
+
+  await page.getByRole("combobox", { name: "Guess the movie" }).fill("pink");
+  const options = page.getByRole("option");
+  await expect(options).toHaveCount(20);
+
+  const list = page.getByRole("listbox", { name: "Matching movies" });
+  await list.evaluate((el) => el.scrollTo(0, el.scrollHeight));
+  await expect(options).toHaveCount(39); // page 2's repeat of "Pink 1" is dropped
+  await list.evaluate((el) => el.scrollTo(0, el.scrollHeight));
+  await expect(options).toHaveCount(59);
+  await list.evaluate((el) => el.scrollTo(0, el.scrollHeight));
+  await expect(page.getByRole("option", { name: /Pink 60/ })).toBeVisible();
+
+  const pages = calls.filter((c) => c.path === "/search").length;
+  expect(pages).toBe(3); // stops at has_more: false
 });

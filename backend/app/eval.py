@@ -121,7 +121,7 @@ async def is_same_movie(tmdb: TmdbClient, m: MovieMeta, title: str, year: int) -
     for when search ranks a same-named film first."""
     if normalize(title) in {normalize(m.title), normalize(m.original_title)}:
         return True
-    results = await tmdb.search(title)
+    results = (await tmdb.search(title))["results"]
     near_year = [r for r in results if r["year"] and abs(r["year"] - year) <= 1]
     pick = (near_year or results or [None])[0]
     return bool(pick and pick["tmdb_id"] == m.tmdb_id)

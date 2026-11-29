@@ -245,3 +245,9 @@ The **Bugs & surprises** section at the end feeds the "real bugs" part of the in
 - **Fix:** results now store the query they answer, so `loading` and the "no matches" state are derived values instead of effect-driven state. The render-time `Date.now()` was removed.
 - **Lesson:** the derived-state version is also simpler and fixes a race where a slow, older search response could briefly replace newer results.
 
+
+### B15: The right answer was missing from autocomplete (found while playing locally)
+- **Seen:** the answer was *Pink* (2016, Hindi), but typing "pink" never showed it. TMDB's relevance order put it 9th, behind *Pink Flamingos*, *The Pink Panther* and others, and we kept only TMDB's first 8 results.
+- **Fix:** re-rank TMDB's full first page (20 results) in `TmdbClient.search`: exact title match first, then titles starting with the query, then movies the game can actually ask about (English/Hindi, 1990+), then most-voted. A trailing year ("pink 2016") also searches the bare title filtered to that year. The full text is still searched, so titles that end in a year (*Wonder Woman 1984*) keep working.
+- **Lesson:** a short title that's also a common word is the hardest case for search. TMDB's order suits a general movie search but is wrong for a game where the answer comes from a known pool. Ranking by that pool fixes it at no cost.
+- **Follow-up (user request):** the dropdown now shows all 20 results and loads the next 20 as you scroll, or arrow, near the bottom (`GET /search?q=&page=N`, returning `{results, page, has_more}`, capped at 10 pages). Only page 1 is re-ranked. TMDB can't re-rank across pages without fetching them all, and a movie that fits the game ranks near the top anyway. The client drops movies repeated across pages and ignores a late page if the player has typed something new.

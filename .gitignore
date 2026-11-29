@@ -21,3 +21,6 @@ playwright-report/
 .DS_Store
 *.log
 backend/eval_runs/
+
+*.tsbuildinfo
+frontend/AGENTS.md

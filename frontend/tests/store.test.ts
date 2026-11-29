@@ -51,7 +51,7 @@ function setup(overrides: Partial<Api> = {}) {
     guess: vi.fn(async () => ({ round: round(2, ["wrong"], "active", 9), correct: false })),
     skip: vi.fn(async () => ({ round: round(2, ["skip"], "active", 9.5), correct: null })),
     result: vi.fn(async (id: string) => result({ ...round(3, ["skip", "wrong", "correct"], "won", 8.5), id })),
-    search: vi.fn(async () => []),
+    search: vi.fn(async () => ({ results: [], page: 1, has_more: false })),
     posters: vi.fn(async () => []),
     stats: vi.fn(),
     ...overrides,

@@ -1,13 +1,18 @@
 "use client";
 
-import { useEffect, useId, useState } from "react";
+import { useEffect, useId, useRef, useState } from "react";
 import type { Api } from "@/lib/api";
 import type { SearchResult } from "@/lib/types";
 
 const DEBOUNCE_MS = 250;
+const LOAD_MORE_PX = 120; // start fetching the next page this close to the bottom
+
+type Found = { q: string; results: SearchResult[]; page: number; hasMore: boolean };
+const EMPTY: Found = { q: "", results: [], page: 0, hasMore: false };
 
 /** Accessible autocomplete (WAI-ARIA combobox pattern). Type → pick a movie → lock it in.
- *  Picking and submitting are separate steps so a stray tap can't burn your one guess. */
+ *  Picking and submitting are separate steps so a stray tap can't burn your one guess.
+ *  Shows 20 results; scrolling (or arrowing) near the bottom loads the next 20. */
 export default function GuessBox({
   search,
   onGuess,
@@ -23,7 +28,9 @@ export default function GuessBox({
 }) {
   const [query, setQuery] = useState("");
   // Results remember which query they answer, so "loading" is derived, not stored.
-  const [found, setFound] = useState<{ q: string; results: SearchResult[] }>({ q: "", results: [] });
+  const [found, setFound] = useState<Found>(EMPTY);
+  const [loadingMore, setLoadingMore] = useState(false);
+  const moreInFlight = useRef(false);
   const [open, setOpen] = useState(false);
   const [active, setActive] = useState(-1);
   const [selected, setSelected] = useState<SearchResult | null>(null);
@@ -39,10 +46,10 @@ export default function GuessBox({
     const ctrl = new AbortController();
     const t = setTimeout(async () => {
       try {
-        const r = await search(q, ctrl.signal);
-        setFound({ q, results: r });
+        const r = await search(q, 1, ctrl.signal);
+        setFound({ q, results: r.results, page: r.page, hasMore: r.has_more });
         setOpen(true);
-        setActive(r.length ? 0 : -1);
+        setActive(r.results.length ? 0 : -1);
       } catch {
         /* aborted by a newer keystroke, or offline: keep the old list */
       }
@@ -52,6 +59,37 @@ export default function GuessBox({
       ctrl.abort();
     };
   }, [q, wantSearch, search]);
+
+  // Keep the keyboard-highlighted option visible in the scrolling list.
+  useEffect(() => {
+    if (active >= 0) document.getElementById(`${listId}-opt-${active}`)?.scrollIntoView({ block: "nearest" });
+  }, [active, listId]);
+
+  const loadMore = async () => {
+    if (!found.hasMore || moreInFlight.current || found.q !== q) return;
+    moreInFlight.current = true;
+    setLoadingMore(true);
+    const forQ = found.q;
+    try {
+      const r = await search(forQ, found.page + 1);
+      setFound((prev) => {
+        if (prev.q !== forQ) return prev; // the player typed something else meanwhile
+        const have = new Set(prev.results.map((m) => m.tmdb_id));
+        // page 1 is re-ranked by the server, so later pages can repeat a movie: drop it
+        return { q: forQ, results: [...prev.results, ...r.results.filter((m) => !have.has(m.tmdb_id))], page: r.page, hasMore: r.has_more };
+      });
+    } catch {
+      /* offline: scrolling again retries */
+    } finally {
+      moreInFlight.current = false;
+      setLoadingMore(false);
+    }
+  };
+
+  const onListScroll = (e: React.UIEvent<HTMLUListElement>) => {
+    const el = e.currentTarget;
+    if (el.scrollHeight - el.scrollTop - el.clientHeight < LOAD_MORE_PX) void loadMore();
+  };
 
   const choose = (m: SearchResult) => {
     setSelected(m);
@@ -64,14 +102,16 @@ export default function GuessBox({
     onGuess(selected);
     setSelected(null);
     setQuery("");
-    setFound({ q: "", results: [] });
+    setFound(EMPTY);
   };
 
   const onKeyDown = (e: React.KeyboardEvent<HTMLInputElement>) => {
     if (e.key === "ArrowDown" && results.length) {
       e.preventDefault();
       setOpen(true);
-      setActive((a) => (a + 1) % results.length);
+      // near the end: fetch more, and don't wrap to the top while more are coming
+      if (active >= results.length - 3) void loadMore();
+      setActive((a) => (a + 1 < results.length ? a + 1 : found.hasMore ? a : 0));
     } else if (e.key === "ArrowUp" && results.length) {
       e.preventDefault();
       setActive((a) => (a <= 0 ? results.length - 1 : a - 1));
@@ -129,7 +169,8 @@ export default function GuessBox({
           id={listId}
           role="listbox"
           aria-label="Matching movies"
-          className="glass absolute z-20 mt-2 max-h-80 w-full overflow-y-auto rounded-xl p-1 shadow-2xl shadow-black/60"
+          onScroll={onListScroll}
+          className="glass absolute z-20 mt-2 max-h-80 w-full overflow-y-auto overscroll-contain rounded-xl p-1 shadow-2xl shadow-black/60"
         >
           {results.length === 0 && found.q === q && <li className="px-3 py-3 text-sm text-muted">No matches. Try another spelling.</li>}
           {results.map((m, i) => (
@@ -155,6 +196,12 @@ export default function GuessBox({
               </span>
             </li>
           ))}
+          {loadingMore && (
+            <li role="presentation" className="flex items-center justify-center gap-2 px-3 py-3 text-xs text-muted">
+              <span aria-hidden className="h-3 w-3 animate-spin rounded-full border-2 border-white/20 border-t-white/80" />
+              Loading more…
+            </li>
+          )}
         </ul>
       )}
     </div>

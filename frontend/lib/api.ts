@@ -2,7 +2,7 @@
 // (the backend's error.code, or "network" / "timeout"), so the UI switches on codes,
 // never on message text.
 
-import type { ActionResult, Filters, ResultView, RoundView, SearchResult, Stats } from "./types";
+import type { ActionResult, Filters, ResultView, RoundView, SearchPage, Stats } from "./types";
 import { getDeviceToken } from "./storage";
 
 export class ApiError extends Error {
@@ -24,7 +24,7 @@ export interface Api {
   guess(id: string, tmdbId: number, clueNumber: number): Promise<ActionResult>;
   skip(id: string, clueNumber: number): Promise<ActionResult>;
   result(id: string): Promise<ResultView>;
-  search(q: string, signal?: AbortSignal): Promise<SearchResult[]>;
+  search(q: string, page: number, signal?: AbortSignal): Promise<SearchPage>;
   posters(language: Filters["language"]): Promise<string[]>;
   stats(): Promise<Stats>;
 }
@@ -70,7 +70,7 @@ export const api: Api = {
   guess: (id, tmdbId, clueNumber) => request(`/rounds/${id}/guess`, post({ tmdb_id: tmdbId, clue_number: clueNumber })),
   skip: (id, clueNumber) => request(`/rounds/${id}/skip`, post({ clue_number: clueNumber })),
   result: (id) => request(`/rounds/${id}/result`),
-  search: async (q, signal) => (await request<{ results: SearchResult[] }>(`/search?q=${encodeURIComponent(q)}`, { signal })).results,
+  search: (q, page, signal) => request(`/search?q=${encodeURIComponent(q)}&page=${page}`, { signal }),
   posters: async (language) => (await request<{ posters: string[] }>(`/posters?language=${language}`)).posters,
   stats: () => request("/stats"),
 };

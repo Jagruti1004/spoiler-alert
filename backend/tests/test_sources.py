@@ -116,10 +116,54 @@ async def test_search_maps_results_and_caches(settings):
         return httpx.Response(200, json={"results": [{"id": 7, "title": "Seven", "release_date": "1995-09-22", "poster_path": None}]})
 
     tmdb = TmdbClient(settings, mock_client(handler))
-    assert await tmdb.search("Seven") == [{"tmdb_id": 7, "title": "Seven", "year": 1995, "poster": None}]
+    assert await tmdb.search("Seven") == {"results": [{"tmdb_id": 7, "title": "Seven", "year": 1995, "poster": None}], "page": 1, "has_more": False}
     await tmdb.search("seven ")  # same query after trimming/lowercasing -> cache hit
     assert len(calls) == 1
-    assert await tmdb.search("s") == []  # too short, no request
+    assert (await tmdb.search("s"))["results"] == []  # too short, no request
+
+
+def _hit(id, title, year, lang="en", votes=0, original=None):
+    return {"id": id, "title": title, "original_title": original or title, "release_date": f"{year}-01-01",
+            "original_language": lang, "vote_count": votes, "poster_path": None}
+
+
+async def test_search_ranks_exact_title_and_playable_movies_first(settings):
+    # TMDB's own order for "pink": Pink (2016, Hindi) is 9th and used to be cut off at 8.
+    tmdb_order = [_hit(i, f"Pink Thing {i}", 1980, votes=2000 - i) for i in range(8)] + [
+        _hit(100, "Pink", 2021, votes=6), _hit(101, "Pink", 2016, "hi", votes=262), _hit(102, "Pink", 2016, "es", votes=11),
+        _hit(103, "Pretty in Pink", 1986, votes=1276),
+    ]
+    tmdb = TmdbClient(settings, mock_client(lambda r: httpx.Response(200, json={"results": tmdb_order})))
+    ids = [m["tmdb_id"] for m in (await tmdb.search("Pink"))["results"]]
+    assert ids[:3] == [101, 100, 102]  # exact titles first; the playable one (hi, 1990+) on top
+    assert ids[3] == 0  # then titles starting with the query, most-voted first
+
+
+async def test_search_with_trailing_year_also_searches_that_year(settings):
+    seen = []
+
+    def handler(req):
+        p = dict(req.url.params)
+        seen.append(p)
+        if p.get("year") == "1984":
+            return httpx.Response(200, json={"results": [_hit(1, "Wonder Woman", 1984, votes=1)]})
+        return httpx.Response(200, json={"results": [_hit(2, "Wonder Woman", 2017, votes=20000), _hit(3, "Wonder Woman 1984", 2020, votes=9000)]})
+
+    ids = [m["tmdb_id"] for m in (await TmdbClient(settings, mock_client(handler)).search("wonder woman 1984"))["results"]]
+    assert ids[0] == 3  # a title that really ends in a year still wins
+    assert set(ids) == {1, 2, 3}
+    assert {s.get("query") for s in seen} == {"wonder woman 1984", "wonder woman"}
+
+
+async def test_search_later_pages_keep_tmdb_order_and_report_has_more(settings):
+    def handler(req):
+        p = dict(req.url.params)
+        assert p["page"] == "2" and "year" not in p
+        return httpx.Response(200, json={"total_pages": 63, "results": [_hit(9, "Zebra", 1999), _hit(8, "Pink", 2016, "hi", 262)]})
+
+    out = await TmdbClient(settings, mock_client(handler)).search("pink", page=2)
+    assert [m["tmdb_id"] for m in out["results"]] == [9, 8]  # not re-ranked
+    assert out["has_more"] is True  # capped at MAX_SEARCH_PAGES, well below 63
 
 
 # ------------------------------------------------------------------ Wikipedia
