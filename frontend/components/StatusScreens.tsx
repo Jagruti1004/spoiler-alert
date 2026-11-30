@@ -30,7 +30,7 @@ export function LoadingScreen({ slowHint }: { slowHint: boolean }) {
         {/* ~15 s+: we're queued behind the free tier's per-minute limit (DECISIONS_LOG B12) */}
         {i >= 8 && (
           <p className="mt-2 text-sm text-gold/80">
-            The free clue writer is busy with other players. You&apos;re in the queue, this can take up to a minute.
+            The clue writer is busy with other players. You&apos;re in the queue, this can take up to a minute.
           </p>
         )}
       </div>
@@ -56,7 +56,7 @@ export function RestingScreen({ until, onRetry, onBack }: { until: number; onRet
       <div className="glass max-w-md rounded-2xl p-8 text-center">
         <p className="text-5xl" aria-hidden>😴</p>
         <h2 className="font-display mt-3 text-4xl">The clue writer is resting</h2>
-        <p className="mt-3 text-muted">We run on free AI quota, and it&apos;s used up for now. Come back soon!</p>
+        <p className="mt-3 text-muted">They&apos;ve written all the clues they can for now. Come back soon!</p>
         <p className="font-display mt-5 text-5xl text-red" role="timer" aria-label={`Back in about ${mmss(left)}`}>
           {left > 0 ? mmss(left) : "Ready"}
         </p>

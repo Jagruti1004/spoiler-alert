@@ -163,8 +163,15 @@ class RoundService:
             try:
                 prepared = await self._generate(filters, exclude, "live")
             except NoRoundAvailable as e:
+                # e.g. {"no_plot": 2, "upstream:wikipedia HTTP 403": 3}: no secrets, and it
+                # makes a production failure diagnosable from the response alone
+                reasons: dict[str, int] = {}
+                for x in e.skipped:
+                    k = x["reason"] if x["reason"] != "upstream" else f"upstream:{x['service']} {x['detail']}"
+                    reasons[k] = reasons.get(k, 0) + 1
+                log.warning("no_movie_found", extra={"reasons": reasons})
                 raise ApiError(503, "no_movie_found", "Couldn't find a playable movie for these filters. Try different ones.",
-                               skipped=len(e.skipped)) from None
+                               skipped=len(e.skipped), reasons=reasons) from None
             finally:
                 self._live -= 1
             async with self.sessions() as s, s.begin():

@@ -45,7 +45,8 @@ async def get_json(
             last = f"HTTP {r.status_code}"
             continue
         if r.status_code >= 400:
-            # 4xx other than 429 won't get better by retrying (bad id, bad key)
+            # 4xx other than 429 won't get better by retrying (bad id, bad key, blocked client)
+            log.warning("upstream_failed", extra={"service": service, "reason": f"HTTP {r.status_code}"})
             raise UpstreamError(service, f"HTTP {r.status_code}")
         try:
             return r.json()

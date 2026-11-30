@@ -109,7 +109,7 @@ export default function SetupScreen({
       {warming && (
         <p role="status" className="mt-4 text-center text-sm text-muted">
           <span className="mr-2 inline-block h-2 w-2 animate-pulse rounded-full bg-gold align-middle" />
-          Warming up the projector… free servers nap when nobody&apos;s watching (up to a minute).
+          Warming up the projector… this can take up to a minute.
         </p>
       )}
 
